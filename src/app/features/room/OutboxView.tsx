@@ -22,6 +22,7 @@ import {
   toRem,
 } from 'folds';
 import { printMatrixError } from 'neurone/lib/matrix-request';
+import { MessageEventWithoutRoomId } from 'neurone/lib/api/types';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { useTimelineView } from './hooks/useTimeline';
@@ -39,7 +40,7 @@ import { inSameDay, minuteDifference } from '../../utils/time';
 import { MessageLayout, MessageSpacing } from '../../state/settings';
 import { RoomMembersAPI } from '../../hooks/useRoomMembers';
 import { useClient } from '../../hooks/useClient';
-import { fallbackReply, getReplyId } from '../../utils/room';
+import { fallbackReply, getReplyId, relatesToThread } from '../../utils/room';
 import * as css from './message/styles.css';
 import { MemberPowerTag } from '../../../types/matrix/room';
 import { MessageAvatar, MessageUsername, RenderMessageLayout } from './message';
@@ -235,6 +236,7 @@ export function OutboxView({
   senders,
   messageLayout,
   messageSpacing,
+  threadRootEvent,
   bubbleOwnRight,
   membersAPI,
   getMemberPowerTag,
@@ -252,6 +254,7 @@ export function OutboxView({
   senders: readonly LocalEventSender[];
   messageLayout: MessageLayout;
   messageSpacing: MessageSpacing;
+  threadRootEvent?: MessageEventWithoutRoomId;
   bubbleOwnRight?: boolean;
   membersAPI: RoomMembersAPI;
   getMemberPowerTag: GetMemberPowerTag;
@@ -270,12 +273,17 @@ export function OutboxView({
   const timeline = useTimelineView();
   const direct = useIsDirectRoom();
 
-  const lastMessage = messageBatch.messages.events[messageBatch.size - 1];
+  const { events } = messageBatch.messages;
+  const lastMessage = events.length > 0 ? events[events.length - 1] : false;
 
   let prevMsg: LocalEvent | undefined =
     lastMessage && lastMessage.sender === ct.session.userId
       ? new LocalEvent(
-          new LocalMessage(roomId, lastMessage.type, lastMessage.content),
+          new LocalMessage(
+            roomId,
+            ct.decryption.getDecryptedMessageEvent(roomId, lastMessage)?.type ?? lastMessage.type,
+            lastMessage.content
+          ),
           new LocalMessage(roomId, lastMessage.type, lastMessage.content),
           '',
           lastMessage.origin_server_ts
@@ -285,7 +293,12 @@ export function OutboxView({
   return (
     <>
       {senders.map((sender) => {
-        const dayDivider = prevMsg ? !inSameDay(prevMsg.ts, sender.localEvent.ts) : false;
+        const prevMsgTs = prevMsg ? prevMsg.ts : undefined;
+
+        const dayDivider = prevMsgTs
+          ? !inSameDay(prevMsgTs, sender.localEvent.ts)
+          : events.length === 0 && !!threadRootEvent; // show day divider for first reply
+
         const replyEventId = fallbackReply(sender.localEvent.original.content)
           ? undefined
           : getReplyId(sender.localEvent.original.content);
@@ -293,6 +306,7 @@ export function OutboxView({
         const collapse =
           !!prevMsg &&
           !dayDivider &&
+          (threadRootEvent ? true : !relatesToThread(prevMsg.original.content)) &&
           prevMsg.original.type === sender.localEvent.original.type &&
           minuteDifference(prevMsg.ts, sender.localEvent.ts) < 2;
 
